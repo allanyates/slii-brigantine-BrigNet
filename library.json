@@ -1,0 +1,7 @@
+{
+  "name": "BrigNet",
+  "version": "1.0.0",
+  "description": "UDP messages shared by the Brigantine displays and the fire controller",
+  "frameworks": "arduino",
+  "platforms": "espressif32"
+}
