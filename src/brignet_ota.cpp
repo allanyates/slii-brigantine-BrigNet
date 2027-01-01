@@ -69,20 +69,27 @@ static const char *receive(WiFiClient &client) {
   unsigned long  size;
 
   snprintf(nonce, sizeof(nonce), "%08lx%08lx", (unsigned long)esp_random(), (unsigned long)esp_random());
-  client.printf("BRIG1 %s %s %s\n", nonce, runningImage().md5.c_str(), cfg.marker);
+  static char status[500];
+  status[0] = 0;
+  if (cfg.status) {
+    cfg.status(status, sizeof(status));
+  }
+  client.printf("BRIG1 %s %s %s %s\n", nonce, runningImage().md5.c_str(), cfg.marker, status);
 
   String header = readLine(client);
   if (!header.length()) {
     return NULL;
   }
-  if ((sscanf(header.c_str(), "%lu %32s %64s", &size, md5, signature) != 3) ||
-      (sign(cfg.key, String(nonce) + size + md5) != signature)) {
+  char target[12] = "";                     // Empty: for this device
+  if ((sscanf(header.c_str(), "%lu %32s %64s %11s", &size, md5, signature, target) < 3) ||
+      (sign(cfg.key, String(nonce) + size + md5 + target) != signature)) {
     return "ERR not authorised";
   }
   if (!allowed()) {
     return "ERR busy: alarm active";
   }
-  if (!Update.begin(size) || !Update.setMD5(md5)) {
+  const bool stage = !strcmp(target, "station");
+  if (stage ? (!cfg.stageBegin || !cfg.stageBegin(size, md5)) : (!Update.begin(size) || !Update.setMD5(md5))) {
     return "ERR no room: partition table?";
   }
 
@@ -99,7 +106,7 @@ static const char *receive(WiFiClient &client) {
     int n = client.available();
     if (n > 0) {
       n = client.read(buffer, min((uint32_t)min(n, CHUNK), (uint32_t)(size - received)));
-      if ((n <= 0) || (Update.write(buffer, n) != (size_t)n)) {
+      if ((n <= 0) || (stage ? !cfg.stageWrite(buffer, n) : (Update.write(buffer, n) != (size_t)n))) {
         break;
       }
       received += n;
@@ -114,11 +121,13 @@ static const char *receive(WiFiClient &client) {
     }
   }
 
-  if ((received != size) || !allowed() || !Update.end()) {     // end() verifies the MD5
-    Update.abort();
-    return allowed() ? "ERR transfer failed" : "ERR stopped: alarm active";
+  if ((received != size) || !allowed() || (stage ? !cfg.stageEnd() : !Update.end())) {     // Both verify the MD5
+    if (!stage) {
+      Update.abort();
+    }
+    return "ERR transfer failed";
   }
-  return "OK";
+  return stage ? "STAGED" : "OK";
 
 }
 
@@ -137,13 +146,17 @@ static void listenerTask(void *) {
       if (client && (client.remoteIP() == WiFi.gatewayIP())) {      // Only the Clock Master
         const char *reply = receive(client);
         if (reply) {
+          const bool staged = !strcmp(reply, "STAGED");   // Nothing to restart
+          if (staged) {
+            reply = "OK";
+          }
           client.printf("%s\n", reply);
           client.flush();
           if (cfg.finished) {
             cfg.finished(reply);
           }
           vTaskDelay(pdMS_TO_TICKS(500));
-          if (!strcmp(reply, "OK")) {
+          if (!staged && !strcmp(reply, "OK")) {
             client.stop();
             ESP.restart();
           }

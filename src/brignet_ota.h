@@ -13,6 +13,11 @@ typedef struct {
   bool (*allowed)(void);                    // NULL: always. Also checked during a transfer
   void (*started)(void);                    // May be NULL
   void (*finished)(const char *result);     // "OK" or "ERR ...". May be NULL
+  // Optional: hold an image for the fire stations instead of running it
+  bool (*stageBegin)(uint32_t size, const char *md5);
+  bool (*stageWrite)(const uint8_t *data, size_t n);
+  bool (*stageEnd)(void);                   // Verify, then start distributing
+  void (*status)(char *text, size_t size);  // Added to the greeting
 } config_t;
 
 bool    listen(const config_t &config);     // Receiver: call once
